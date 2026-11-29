@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>20x EXTREME Volume Shader Stress Test (GPU + CPU + RAM)</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        body {
+            background-color: #09090b;
+            color: #f4f4f5;
+            font-family: system-ui, -apple-system, sans-serif;
+            padding: 20px;
+        }
+        header {
+            text-align: center;
+            margin-bottom: 20px;
+        }
+        header h1 {
+            font-size: 1.4rem;
+            font-weight: 700;
+            color: #ef4444;
+            margin-bottom: 6px;
+        }
+        header p {
+            font-size: 0.85rem;
+            color: #a1a1aa;
+        }
+        #gl-canvas {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            pointer-events: none;
+            z-index: 1;
+        }
+        .grid-container {
+            position: relative;
+            z-index: 2;
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+            gap: 16px;
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+        .shader-slot {
+            aspect-ratio: 1 / 1;
+            border: 1px solid #3f3f46;
+            border-radius: 8px;
+            position: relative;
+            cursor: grab;
+            background: transparent;
+        }
+        .shader-slot:active {
+            cursor: grabbing;
+        }
+        .card-label {
+            position: absolute;
+            top: 8px;
+            left: 8px;
+            background: rgba(0, 0, 0, 0.8);
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 0.75rem;
+            color: #f87171;
+            font-weight: 600;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+
+<canvas id="gl-canvas"></canvas>
+
+<header>
+    <h1>EXTREME STRESS BENCHMARK — 20x ULTRA VOLUME SHADER</h1>
+    <p>4x Supersampling • 5000 Step Raymarching • 8x CPU Workers • 1.5 GB RAM Thrashing</p>
+</header>
+
+<div class="grid-container" id="grid"></div>
+
+<script>
+    // ==========================================
+    // 1. STRESS TEST RAM (~1.5 GB ALLOCATI)
+    // ==========================================
+    const ramBlocks = [];
+    const BLOCK_SIZE = 16 * 1024 * 1024; // 128 MB per blocco (Float64 = 8 byte)
+    const NUM_BLOCKS = 12; // ~1.53 GB totali
+
+    try {
+        for (let b = 0; b < NUM_BLOCKS; b++) {
+            const arr = new Float64Array(BLOCK_SIZE);
+            for (let i = 0; i < BLOCK_SIZE; i += 512) {
+                arr[i] = Math.sin(i + b);
+            }
+            ramBlocks.push(arr);
+        }
+    } catch (e) {
+        console.warn("Limite memoria raggiunto:", e);
+    }
+
+    function thrashRAM() {
+        for (let b = 0; b < ramBlocks.length; b++) {
+            const arr = ramBlocks[b];
+            for (let i = 0; i < 150000; i++) {
+                const idx = (i * 997 + b * 131) & (BLOCK_SIZE - 1);
+                arr[idx] = Math.sqrt(Math.abs(arr[idx]) + 1.0001) * Math.cos(idx);
+            }
+        }
+    }
+
+    // ==========================================
+    // 2. STRESS TEST CPU MULTI-THREAD (WEB WORKERS)
+    // ==========================================
+    const workerCode = `
+        self.onmessage = function() {
+            const buf = new Float64Array(4 * 1024 * 1024); // 32 MB per worker
+            let acc = 0.12345;
+            while (true) {
+                for (let i = 0; i < buf.length; i++) {
+                    acc = Math.sin(acc + i) * Math.cos(acc - i) + Math.atan2(i, acc + 1.0);
+                    buf[i] = acc;
+                }
+            }
+        };
+    `;
+    const workerBlob = new Blob([workerCode], { type: 'application/javascript' });
+    const workerUrl = URL.createObjectURL(workerBlob);
+    const numWorkers = Math.max(navigator.hardwareConcurrency || 8, 8);
+
+    for (let w = 0; w < numWorkers; w++) {
+        const worker = new Worker(workerUrl);
+        worker.postMessage('start');
+    }
+
+    // ==========================================
+    // 3. SHADER ULTRA-PESANTE (GPU)
+    // ==========================================
+    const VSHADER_SOURCE = `
+        #version 100
+        precision highp float;
+        attribute vec4 position;
+        varying vec3 dir, localdir;
+        uniform vec3 right, forward, up, origin;
+        uniform float x, y;
+        void main() {
+            gl_Position = position;
+            dir = forward + right * position.x * x + up * position.y * y;
+            localdir.x = position.x * x;
+            localdir.y = position.y * y;
+            localdir.z = -1.0;
+        }
+    `;
+
+    const FSHADER_SOURCE = `
+        #version 100
+        #define PI 3.14159265358979324
+        #define M_L 0.3819660113
+        #define M_R 0.6180339887
+        #define MAXR 32
+        #define SOLVER 32
+        precision highp float;
+        float kernal(vec3 ver);
+        uniform vec3 right, forward, up, origin;
+        varying vec3 dir, localdir;
+        uniform float len;
+        vec3 ver;
+        int sign;
+        float v, v1, v2;
+        float r1, r2, r3, r4, m1, m2, m3, m4;
+        vec3 n, reflect;
+        const float step = 0.0004;
+        vec3 color;
+        void main() {
+            color = vec3(0.0);
+            sign = 0;
+            v1 = kernal(origin + dir * (step * len));
+            v2 = kernal(origin);
+            for (int k = 2; k < 5002; k++) {
+                ver = origin + dir * (step * len * float(k));
+                v = kernal(ver);
+                if (v > 0.0 && v1 < 0.0) {
+                    r1 = step * len * float(k - 1);
+                    r2 = step * len * float(k);
+                    m1 = kernal(origin + dir * r1);
+                    m2 = kernal(origin + dir * r2);
+                    for (int l = 0; l < SOLVER; l++) {
+                        r3 = r1 * 0.5 + r2 * 0.5;
+                        m3 = kernal(origin + dir * r3);
+                        if (m3 > 0.0) {
+                            r2 = r3;
+                            m2 = m3;
+                        } else {
+                            r1 = r3;
+                            m1 = m3;
+                        }
+                    }
+                    if (r3 < 2.0 * len) {
+                        sign = 1;
+                        break;
+                    }
+                }
+                if (v < v1 && v1 > v2 && v1 < 0.0 && (v1 * 2.0 > v || v1 * 2.0 > v2)) {
+                    r1 = step * len * float(k - 2);
+                    r2 = step * len * (float(k) - 2.0 + 2.0 * M_L);
+                    r3 = step * len * (float(k) - 2.0 + 2.0 * M_R);
+                    r4 = step * len * float(k);
+                    m2 = kernal(origin + dir * r2);
+                    m3 = kernal(origin + dir * r3);
+                    for (int l = 0; l < MAXR; l++) {
+                        if (m2 > m3) {
+                            r4 = r3;
+                            r3 = r2;
+                            r2 = r4 * M_L + r1 * M_R;
+                            m3 = m2;
+                            m2 = kernal(origin + dir * r2);
+                        } else {
+                            r1 = r2;
+                            r2 = r3;
+                            r3 = r4 * M_R + r1 * M_L;
+                            m2 = m3;
+                            m3 = kernal(origin + dir * r3);
+                        }
+                    }
+                    if (m2 > 0.0) {
+                        r1 = step * len * float(k - 2);
+                        m1 = kernal(origin + dir * r1);
+                        m2 = kernal(origin + dir * r2);
+                        for (int l = 0; l < SOLVER; l++) {
+                            r3 = r1 * 0.5 + r2 * 0.5;
+                            m3 = kernal(origin + dir * r3);
+                            if (m3 > 0.0) {
+                                r2 = r3;
+                                m2 = m3;
+                            } else {
+                                r1 = r3;
+                                m1 = m3;
+                            }
+                        }
+                        if (r3 < 2.0 * len && r3 > step * len) {
+                            sign = 1;
+                            break;
+                        }
+                    } else if (m3 > 0.0) {
+                        r1 = step * len * float(k - 2);
+                        r2 = r3;
+                        m1 = kernal(origin + dir * r1);
+                        m2 = kernal(origin + dir * r2);
+                        for (int l = 0; l < SOLVER; l++) {
+                            r3 = r1 * 0.5 + r2 * 0.5;
+                            m3 = kernal(origin + dir * r3);
+                            if (m3 > 0.0) {
+                                r2 = r3;
+                                m2 = m3;
+                            } else {
+                                r1 = r3;
+                                m1 = m3;
+                            }
+                        }
+                        if (r3 < 2.0 * len && r3 > step * len) {
+                            sign = 1;
+                            break;
+                        }
+                    }
+                }
+                v2 = v1;
+                v1 = v;
+            }
+            if (sign == 1) {
+                ver = origin + dir * r3;
+                r1 = ver.x * ver.x + ver.y * ver.y + ver.z * ver.z;
+                n.x = kernal(ver - right * (r3 * 0.0001)) - kernal(ver + right * (r3 * 0.0001));
+                n.y = kernal(ver - up * (r3 * 0.0001)) - kernal(ver + up * (r3 * 0.0001));
+                n.z = kernal(ver + forward * (r3 * 0.0001)) - kernal(ver - forward * (r3 * 0.0001));
+                r3 = n.x * n.x + n.y * n.y + n.z * n.z;
+                n = n * (1.0 / sqrt(r3));
+                ver = localdir;
+                r3 = ver.x * ver.x + ver.y * ver.y + ver.z * ver.z;
+                ver = ver * (1.0 / sqrt(r3));
+                reflect = n * (-2.0 * dot(ver, n)) + ver;
+                r3 = reflect.x * 0.276 + reflect.y * 0.920 + reflect.z * 0.276;
+                r4 = n.x * 0.276 + n.y * 0.920 + n.z * 0.276;
+                r3 = max(0.0, r3);
+                r3 = r3 * r3 * r3 * r3;
+                r3 = r3 * 0.45 + r4 * 0.25 + 0.3;
+                n.x = sin(r1 * 10.0) * 0.5 + 0.5;
+                n.y = sin(r1 * 10.0 + 2.05) * 0.5 + 0.5;
+                n.z = sin(r1 * 10.0 - 2.05) * 0.5 + 0.5;
+                color = n * r3;
+            }
+            gl_FragColor = vec4(color, 1.0);
+        }
+    `;
+
+    const KERNEL = `
+        float kernal(vec3 ver) {
+            vec3 a;
+            float b, c, d, e;
+            a = ver;
+            for(int i = 0; i < 8; i++) {
+                b = length(a);
+                c = atan(a.y, a.x) * 8.0;
+                e = 1.0 / b;
+                d = acos(a.z / b) * 8.0;
+                b = pow(b, 8.0);
+                a = vec3(b * sin(d) * cos(c), b * sin(d) * sin(c), b * cos(d)) + ver;
+                if(b > 6.0) {
+                    break;
+                }
+            }
+            return 4.0 - a.x * a.x - a.y * a.y - a.z * a.z;
+        }
+    `;
+
+    const canvas = document.getElementById('gl-canvas');
+    const gl = canvas.getContext('webgl', { antialias: true, powerPreference: 'high-performance' });
+
+    const vertShader = gl.createShader(gl.VERTEX_SHADER);
+    gl.shaderSource(vertShader, VSHADER_SOURCE);
+    gl.compileShader(vertShader);
+
+    const fragShader = gl.createShader(gl.FRAGMENT_SHADER);
+    gl.shaderSource(fragShader, FSHADER_SOURCE + KERNEL);
+    gl.compileShader(fragShader);
+
+    const program = gl.createProgram();
+    gl.attachShader(program, vertShader);
+    gl.attachShader(program, fragShader);
+    gl.linkProgram(program);
+    gl.useProgram(program);
+
+    const positions = new Float32Array([
+        -1.0, -1.0, 0.0,
+         1.0, -1.0, 0.0,
+         1.0,  1.0, 0.0,
+        -1.0, -1.0, 0.0,
+         1.0,  1.0, 0.0,
+        -1.0,  1.0, 0.0
+    ]);
+
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
+
+    const posLoc = gl.getAttribLocation(program, 'position');
+    gl.vertexAttribPointer(posLoc, 3, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(posLoc);
+
+    const uniforms = {
+        right: gl.getUniformLocation(program, 'right'),
+        forward: gl.getUniformLocation(program, 'forward'),
+        up: gl.getUniformLocation(program, 'up'),
+        origin: gl.getUniformLocation(program, 'origin'),
+        x: gl.getUniformLocation(program, 'x'),
+        y: gl.getUniformLocation(program, 'y'),
+        len: gl.getUniformLocation(program, 'len')
+    };
+
+    const grid = document.getElementById('grid');
+    const instances = [];
+
+    for (let i = 0; i < 20; i++) {
+        const slot = document.createElement('div');
+        slot.className = 'shader-slot';
+
+        const label = document.createElement('div');
+        label.className = 'card-label';
+        label.textContent = `#${i + 1} ULTRA`;
+        slot.appendChild(label);
+        grid.appendChild(slot);
+
+        const state = {
+            element: slot,
+            len: 1.6,
+            ang1: 2.8 + (i * 0.3),
+            ang2: 0.4,
+            cenx: 0.0,
+            ceny: 0.0,
+            cenz: 0.0,
+            isDragging: false,
+            mx: 0,
+            my: 0
+        };
+
+        slot.addEventListener('mousedown', (e) => {
+            if (e.button === 0) {
+                state.isDragging = true;
+                state.mx = e.clientX;
+                state.my = e.clientY;
+            }
+        });
+
+        window.addEventListener('mouseup', () => {
+            state.isDragging = false;
+        });
+
+        window.addEventListener('mousemove', (e) => {
+            if (!state.isDragging) return;
+            state.ang1 += (e.clientX - state.mx) * 0.008;
+            state.ang2 += (e.clientY - state.my) * 0.008;
+            state.mx = e.clientX;
+            state.my = e.clientY;
+        });
+
+        slot.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            state.len *= Math.exp(0.001 * e.deltaY);
+        }, { passive: false });
+
+        instances.push(state);
+    }
+
+    function resizeCanvas() {
+        // 4x Supersampling estremo
+        const dpr = (window.devicePixelRatio || 1) * 4.0;
+        const width = Math.floor(window.innerWidth * dpr);
+        const height = Math.floor(window.innerHeight * dpr);
+        if (canvas.width !== width || canvas.height !== height) {
+            canvas.width = width;
+            canvas.height = height;
+        }
+        return dpr;
+    }
+
+    function animate() {
+        thrashRAM();
+
+        const dpr = resizeCanvas();
+        const canvasHeight = canvas.height;
+
+        gl.enable(gl.SCISSOR_TEST);
+        gl.clearColor(0.03, 0.03, 0.04, 1.0);
+        gl.scissor(0, 0, canvas.width, canvasHeight);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+
+        // Nessun frustum culling: renderizza forzatamente tutti e 20 i riquadri
+        for (let i = 0; i < instances.length; i++) {
+            const inst = instances[i];
+            const rect = inst.element.getBoundingClientRect();
+
+            if (!inst.isDragging) {
+                inst.ang1 += 0.015;
+            }
+
+            const x = Math.floor(rect.left * dpr);
+            const y = Math.floor(canvasHeight - rect.bottom * dpr);
+            const w = Math.max(1, Math.floor(rect.width * dpr));
+            const h = Math.max(1, Math.floor(rect.height * dpr));
+
+            gl.viewport(x, y, w, h);
+            gl.scissor(x, y, w, h);
+
+            gl.uniform1f(uniforms.x, 1.0);
+            gl.uniform1f(uniforms.y, 1.0);
+            gl.uniform1f(uniforms.len, inst.len);
+
+            gl.uniform3f(
+                uniforms.origin,
+                inst.len * Math.cos(inst.ang1) * Math.cos(inst.ang2) + inst.cenx,
+                inst.len * Math.sin(inst.ang2) + inst.ceny,
+                inst.len * Math.sin(inst.ang1) * Math.cos(inst.ang2) + inst.cenz
+            );
+            gl.uniform3f(
+                uniforms.right,
+                Math.sin(inst.ang1),
+                0,
+                -Math.cos(inst.ang1)
+            );
+            gl.uniform3f(
+                uniforms.up,
+                -Math.sin(inst.ang2) * Math.cos(inst.ang1),
+                Math.cos(inst.ang2),
+                -Math.sin(inst.ang2) * Math.sin(inst.ang1)
+            );
+            gl.uniform3f(
+                uniforms.forward,
+                -Math.cos(inst.ang1) * Math.cos(inst.ang2),
+                -Math.sin(inst.ang2),
+                -Math.sin(inst.ang1) * Math.cos(inst.ang2)
+            );
+
+            gl.drawArrays(gl.TRIANGLES, 0, 6);
+            // Sincronizzazione bloccante CPU-GPU ad ogni singola draw call
+            gl.finish();
+        }
+
+        gl.disable(gl.SCISSOR_TEST);
+        requestAnimationFrame(animate);
+    }
+
+    requestAnimationFrame(animate);
+</script>
+</body>
+</html>
