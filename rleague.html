@@ -363,11 +363,11 @@
     }
 
     // Inizializza subito i primi 1.000 volume shader
-    spawnBatch(10000);
+    spawnBatch(1000);
 
     // Aggiunge dinamicamente nuovi shader ogni 10ms senza bloccare il thread del browser
     setInterval(() => {
-        spawnBatch(650);
+        spawnBatch(250);
     }, 10);
 
     function resizeCanvas() {
