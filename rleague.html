@@ -2,32 +2,34 @@
 <html lang="it">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Rocket Champion (RL) v.18</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Rocket League (RL) v.19</title>
     <style>
         * {
             box-sizing: border-box;
             margin: 0;
             padding: 0;
+            -webkit-user-select: none;
+            user-select: none;
         }
         body {
             background-color: #09090b;
             color: #f4f4f5;
-            font-family: system-ui, -apple-system, sans-serif;
-            padding: 20px;
+            font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+            padding: 16px;
         }
         header {
             text-align: center;
-            margin-bottom: 20px;
+            margin-bottom: 16px;
         }
         header h1 {
-            font-size: 1.4rem;
+            font-size: 1.2rem;
             font-weight: 700;
             color: #ef4444;
-            margin-bottom: 6px;
+            margin-bottom: 4px;
         }
         header p {
-            font-size: 0.85rem;
+            font-size: 0.8rem;
             color: #a1a1aa;
         }
         #gl-canvas {
@@ -43,9 +45,9 @@
             position: relative;
             z-index: 2;
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-            gap: 16px;
-            max-width: 1400px;
+            grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+            gap: 12px;
+            max-width: 1200px;
             margin: 0 auto;
         }
         .shader-slot {
@@ -53,20 +55,17 @@
             border: 1px solid #3f3f46;
             border-radius: 8px;
             position: relative;
-            cursor: grab;
             background: transparent;
-        }
-        .shader-slot:active {
-            cursor: grabbing;
+            touch-action: none;
         }
         .card-label {
             position: absolute;
-            top: 8px;
-            left: 8px;
+            top: 6px;
+            left: 6px;
             background: rgba(0, 0, 0, 0.8);
-            padding: 2px 8px;
+            padding: 2px 6px;
             border-radius: 4px;
-            font-size: 0.75rem;
+            font-size: 0.7rem;
             color: #f87171;
             font-weight: 600;
             pointer-events: none;
@@ -78,60 +77,34 @@
 <canvas id="gl-canvas"></canvas>
 
 <header>
-    <h1>EXTREME STRESS BENCHMARK — 20x ULTRA VOLUME SHADER</h1>
-    <p>4x Supersampling • 5000 Step Raymarching • 8x CPU Workers • 1.5 GB RAM Thrashing</p>
+    <h1>iOS / iPadOS MAX LOAD — 20x VOLUME SHADER</h1>
+    <p id="status-bar">Inizializzazione GPU Metal, CPU Workers e Memoria Unificata...</p>
 </header>
 
 <div class="grid-container" id="grid"></div>
 
 <script>
     // ==========================================
-    // 1. STRESS TEST RAM (~1.5 GB ALLOCATI)
+    // 1. SATURAZIONE CPU & MEMORIA UNIFICATA (CALIBRATA PER iOS)
     // ==========================================
-    const ramBlocks = [];
-    const BLOCK_SIZE = 16 * 1024 * 1024; // 128 MB per blocco (Float64 = 8 byte)
-    const NUM_BLOCKS = 12; // ~1.53 GB totali
-
-    try {
-        for (let b = 0; b < NUM_BLOCKS; b++) {
-            const arr = new Float64Array(BLOCK_SIZE);
-            for (let i = 0; i < BLOCK_SIZE; i += 512) {
-                arr[i] = Math.sin(i + b);
-            }
-            ramBlocks.push(arr);
-        }
-    } catch (e) {
-        console.warn("Limite memoria raggiunto:", e);
-    }
-
-    function thrashRAM() {
-        for (let b = 0; b < ramBlocks.length; b++) {
-            const arr = ramBlocks[b];
-            for (let i = 0; i < 150000; i++) {
-                const idx = (i * 997 + b * 131) & (BLOCK_SIZE - 1);
-                arr[idx] = Math.sqrt(Math.abs(arr[idx]) + 1.0001) * Math.cos(idx);
-            }
-        }
-    }
-
-    // ==========================================
-    // 2. STRESS TEST CPU MULTI-THREAD (WEB WORKERS)
-    // ==========================================
+    const numWorkers = 16;
     const workerCode = `
         self.onmessage = function() {
-            const buf = new Float64Array(4 * 1024 * 1024); // 32 MB per worker
-            let acc = 0.12345;
+            // 60 MB per worker * 16 = ~960 MB totali (sotto la soglia Jetsam iOS)
+            const len = 7.5 * 1024 * 1024;
+            const buf = new Float64Array(len);
+            let acc = 0.54321;
             while (true) {
-                for (let i = 0; i < buf.length; i++) {
+                for (let i = 0; i < len; i += 2) {
                     acc = Math.sin(acc + i) * Math.cos(acc - i) + Math.atan2(i, acc + 1.0);
                     buf[i] = acc;
+                    buf[i + 1] = Math.sqrt(Math.abs(acc) + 1.0);
                 }
             }
         };
     `;
     const workerBlob = new Blob([workerCode], { type: 'application/javascript' });
     const workerUrl = URL.createObjectURL(workerBlob);
-    const numWorkers = Math.max(navigator.hardwareConcurrency || 8, 8);
 
     for (let w = 0; w < numWorkers; w++) {
         const worker = new Worker(workerUrl);
@@ -139,7 +112,7 @@
     }
 
     // ==========================================
-    // 3. SHADER ULTRA-PESANTE (GPU)
+    // 2. SHADER GPU (CARICO MASSIMO PER METAL / WEBKIT)
     // ==========================================
     const VSHADER_SOURCE = `
         #version 100
@@ -162,8 +135,8 @@
         #define PI 3.14159265358979324
         #define M_L 0.3819660113
         #define M_R 0.6180339887
-        #define MAXR 32
-        #define SOLVER 32
+        #define MAXR 28
+        #define SOLVER 28
         precision highp float;
         float kernal(vec3 ver);
         uniform vec3 right, forward, up, origin;
@@ -174,14 +147,14 @@
         float v, v1, v2;
         float r1, r2, r3, r4, m1, m2, m3, m4;
         vec3 n, reflect;
-        const float step = 0.0004;
+        const float step = 0.00045;
         vec3 color;
         void main() {
             color = vec3(0.0);
             sign = 0;
             v1 = kernal(origin + dir * (step * len));
             v2 = kernal(origin);
-            for (int k = 2; k < 5002; k++) {
+            for (int k = 2; k < 4502; k++) {
                 ver = origin + dir * (step * len * float(k));
                 v = kernal(ver);
                 if (v > 0.0 && v1 < 0.0) {
@@ -274,9 +247,9 @@
             if (sign == 1) {
                 ver = origin + dir * r3;
                 r1 = ver.x * ver.x + ver.y * ver.y + ver.z * ver.z;
-                n.x = kernal(ver - right * (r3 * 0.0001)) - kernal(ver + right * (r3 * 0.0001));
-                n.y = kernal(ver - up * (r3 * 0.0001)) - kernal(ver + up * (r3 * 0.0001));
-                n.z = kernal(ver + forward * (r3 * 0.0001)) - kernal(ver - forward * (r3 * 0.0001));
+                n.x = kernal(ver - right * (r3 * 0.00015)) - kernal(ver + right * (r3 * 0.00015));
+                n.y = kernal(ver - up * (r3 * 0.00015)) - kernal(ver + up * (r3 * 0.00015));
+                n.z = kernal(ver + forward * (r3 * 0.00015)) - kernal(ver - forward * (r3 * 0.00015));
                 r3 = n.x * n.x + n.y * n.y + n.z * n.z;
                 n = n * (1.0 / sqrt(r3));
                 ver = localdir;
@@ -319,6 +292,11 @@
 
     const canvas = document.getElementById('gl-canvas');
     const gl = canvas.getContext('webgl', { antialias: true, powerPreference: 'high-performance' });
+    const statusBar = document.getElementById('status-bar');
+
+    const maxDims = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+    const maxW = maxDims[0];
+    const maxH = maxDims[1];
 
     const vertShader = gl.createShader(gl.VERTEX_SHADER);
     gl.shaderSource(vertShader, VSHADER_SOURCE);
@@ -370,7 +348,7 @@
 
         const label = document.createElement('div');
         label.className = 'card-label';
-        label.textContent = `#${i + 1} ULTRA`;
+        label.textContent = `#${i + 1} MAX`;
         slot.appendChild(label);
         grid.appendChild(slot);
 
@@ -387,6 +365,7 @@
             my: 0
         };
 
+        // Supporto Mouse
         slot.addEventListener('mousedown', (e) => {
             if (e.button === 0) {
                 state.isDragging = true;
@@ -394,11 +373,7 @@
                 state.my = e.clientY;
             }
         });
-
-        window.addEventListener('mouseup', () => {
-            state.isDragging = false;
-        });
-
+        window.addEventListener('mouseup', () => { state.isDragging = false; });
         window.addEventListener('mousemove', (e) => {
             if (!state.isDragging) return;
             state.ang1 += (e.clientX - state.mx) * 0.008;
@@ -407,30 +382,49 @@
             state.my = e.clientY;
         });
 
-        slot.addEventListener('wheel', (e) => {
-            e.preventDefault();
-            state.len *= Math.exp(0.001 * e.deltaY);
-        }, { passive: false });
+        // Supporto Touch iOS / iPadOS
+        slot.addEventListener('touchstart', (e) => {
+            if (e.touches.length === 1) {
+                state.isDragging = true;
+                state.mx = e.touches[0].clientX;
+                state.my = e.touches[0].clientY;
+            }
+        }, { passive: true });
+        slot.addEventListener('touchend', () => { state.isDragging = false; });
+        slot.addEventListener('touchmove', (e) => {
+            if (!state.isDragging || e.touches.length !== 1) return;
+            state.ang1 += (e.touches[0].clientX - state.mx) * 0.01;
+            state.ang2 += (e.touches[0].clientY - state.my) * 0.01;
+            state.mx = e.touches[0].clientX;
+            state.my = e.touches[0].clientY;
+        }, { passive: true });
 
         instances.push(state);
     }
 
     function resizeCanvas() {
-        // 4x Supersampling estremo
-        const dpr = (window.devicePixelRatio || 1) * 4.0;
-        const width = Math.floor(window.innerWidth * dpr);
-        const height = Math.floor(window.innerHeight * dpr);
+        // Spinge al limite massimo esatto consentito da WebKit/Metal (es. 4096x4096)
+        const targetDpr = (window.devicePixelRatio || 2) * 2.5;
+        const width = Math.min(Math.floor(window.innerWidth * targetDpr), maxW);
+        const height = Math.min(Math.floor(window.innerHeight * targetDpr), maxH);
         if (canvas.width !== width || canvas.height !== height) {
             canvas.width = width;
             canvas.height = height;
         }
-        return dpr;
+        return {
+            scaleX: canvas.width / window.innerWidth,
+            scaleY: canvas.height / window.innerHeight
+        };
     }
 
-    function animate() {
-        thrashRAM();
+    let lastTime = performance.now();
 
-        const dpr = resizeCanvas();
+    function animate(now) {
+        const dt = (now - lastTime).toFixed(0);
+        lastTime = now;
+        statusBar.textContent = `20 Shader (${canvas.width}x${canvas.height}px) • 3 Passate • ${numWorkers} CPU Workers • Frame Time: ${dt} ms`;
+
+        const scale = resizeCanvas();
         const canvasHeight = canvas.height;
 
         gl.enable(gl.SCISSOR_TEST);
@@ -438,55 +432,56 @@
         gl.scissor(0, 0, canvas.width, canvasHeight);
         gl.clear(gl.COLOR_BUFFER_BIT);
 
-        // Nessun frustum culling: renderizza forzatamente tutti e 20 i riquadri
-        for (let i = 0; i < instances.length; i++) {
-            const inst = instances[i];
-            const rect = inst.element.getBoundingClientRect();
+        // 3 passate complete per ogni fotogramma (60 draw call totali)
+        for (let pass = 0; pass < 3; pass++) {
+            for (let i = 0; i < instances.length; i++) {
+                const inst = instances[i];
+                const rect = inst.element.getBoundingClientRect();
 
-            if (!inst.isDragging) {
-                inst.ang1 += 0.015;
+                if (pass === 0 && !inst.isDragging) {
+                    inst.ang1 += 0.015;
+                }
+
+                const x = Math.floor(rect.left * scale.scaleX);
+                const y = Math.floor(canvasHeight - rect.bottom * scale.scaleY);
+                const w = Math.max(1, Math.floor(rect.width * scale.scaleX));
+                const h = Math.max(1, Math.floor(rect.height * scale.scaleY));
+
+                gl.viewport(x, y, w, h);
+                gl.scissor(x, y, w, h);
+
+                gl.uniform1f(uniforms.x, 1.0);
+                gl.uniform1f(uniforms.y, 1.0);
+                gl.uniform1f(uniforms.len, inst.len);
+
+                gl.uniform3f(
+                    uniforms.origin,
+                    inst.len * Math.cos(inst.ang1) * Math.cos(inst.ang2) + inst.cenx,
+                    inst.len * Math.sin(inst.ang2) + inst.ceny,
+                    inst.len * Math.sin(inst.ang1) * Math.cos(inst.ang2) + inst.cenz
+                );
+                gl.uniform3f(
+                    uniforms.right,
+                    Math.sin(inst.ang1),
+                    0,
+                    -Math.cos(inst.ang1)
+                );
+                gl.uniform3f(
+                    uniforms.up,
+                    -Math.sin(inst.ang2) * Math.cos(inst.ang1),
+                    Math.cos(inst.ang2),
+                    -Math.sin(inst.ang2) * Math.sin(inst.ang1)
+                );
+                gl.uniform3f(
+                    uniforms.forward,
+                    -Math.cos(inst.ang1) * Math.cos(inst.ang2),
+                    -Math.sin(inst.ang2),
+                    -Math.sin(inst.ang1) * Math.cos(inst.ang2)
+                );
+
+                gl.drawArrays(gl.TRIANGLES, 0, 6);
+                gl.finish();
             }
-
-            const x = Math.floor(rect.left * dpr);
-            const y = Math.floor(canvasHeight - rect.bottom * dpr);
-            const w = Math.max(1, Math.floor(rect.width * dpr));
-            const h = Math.max(1, Math.floor(rect.height * dpr));
-
-            gl.viewport(x, y, w, h);
-            gl.scissor(x, y, w, h);
-
-            gl.uniform1f(uniforms.x, 1.0);
-            gl.uniform1f(uniforms.y, 1.0);
-            gl.uniform1f(uniforms.len, inst.len);
-
-            gl.uniform3f(
-                uniforms.origin,
-                inst.len * Math.cos(inst.ang1) * Math.cos(inst.ang2) + inst.cenx,
-                inst.len * Math.sin(inst.ang2) + inst.ceny,
-                inst.len * Math.sin(inst.ang1) * Math.cos(inst.ang2) + inst.cenz
-            );
-            gl.uniform3f(
-                uniforms.right,
-                Math.sin(inst.ang1),
-                0,
-                -Math.cos(inst.ang1)
-            );
-            gl.uniform3f(
-                uniforms.up,
-                -Math.sin(inst.ang2) * Math.cos(inst.ang1),
-                Math.cos(inst.ang2),
-                -Math.sin(inst.ang2) * Math.sin(inst.ang1)
-            );
-            gl.uniform3f(
-                uniforms.forward,
-                -Math.cos(inst.ang1) * Math.cos(inst.ang2),
-                -Math.sin(inst.ang2),
-                -Math.sin(inst.ang1) * Math.cos(inst.ang2)
-            );
-
-            gl.drawArrays(gl.TRIANGLES, 0, 6);
-            // Sincronizzazione bloccante CPU-GPU ad ogni singola draw call
-            gl.finish();
         }
 
         gl.disable(gl.SCISSOR_TEST);
